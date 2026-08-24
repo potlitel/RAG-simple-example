@@ -1,0 +1,18 @@
+# Entorno virtual de Python
+.venv/
+
+# Cachés y artefactos de Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# Logs temporales
+*.log
+/tmp/
+
+# Archivos del sistema
+.DS_Store
+
+# Secretos / credenciales locales
+.env
+*.key
