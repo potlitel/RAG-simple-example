@@ -282,6 +282,66 @@ llm-pi-ai:
 
 ---
 
+## 7.5 Configuración con Z.AI (modelos gratuitos en la nube) ☁️🆓
+
+Vía de respaldo cuando no interesa cargar modelos locales: **GLM de Zhipu AI (z.ai)** ofrece modelos **gratuitos** vía API en la nube (`glm-4.5-flash`, `glm-4.7-flash`). Esta es la configuración que quedó operativa y estable en este equipo (2026-08).
+
+### 7.5.1 Crear cuenta y token en z.ai 🗝️
+
+1. 🌐 Ir a <https://z.ai/> y crear una cuenta (Google o email).
+2. 🪪 Iniciar sesión en <https://z.ai/console/overview> (la consola de usuarios).
+3. 🔑 En la consola, sección **API Keys** → **Create New API Key** → copiar la clave (formato tipo `xxxxxxxx.yyyyyyyy`).
+   - ⚠️ La clave se muestra **una sola vez**; guardarla en un gestor de contraseñas.
+   - ℹ️ En el plan gratuito el token funciona sin tarjeta de crédito; hay límites de RPM/TPS (si se excede aparece HTTP 429 `1302/1305` — el harness reintenta automáticamente).
+4. 🔌 Modelos gratuitos válidos en z.ai:
+   - `glm-4.5-flash` — razonador rápido, ideal como agente default.
+   - `glm-4.7-flash` — variante más reciente.
+
+### 7.5.2 Guardar la clave en dsh 🔒
+
+En **Settings → Models → Add a custom provider** (o manualmente, sección 7.5.3), y la clave se guarda en `~/.dsh/.credentials.yaml` (se referencia con `ZAI_API_KEY`, nunca se vuelve a mostrar en la UI):
+
+```bash
+grep -c ZAI_API_KEY ~/.dsh/.credentials.yaml   # debe devolver 1
+```
+
+### 7.5.3 Configuración manual (settings.yaml) — LA QUE FUNCIONA ✅
+
+Equivalente a lo anterior, escrito directamente en `~/.dsh/settings.yaml`. **Claves del éxito:**
+- `defaultContextWindow: 32768` — **importantísimo**. Con un valor pequeño (8192 probado previamente) el clamp interno de pi-ai (`clampMaxTokensToContext`: `contextWindow − contexto_estimado − 4096` de seguridad) derrumbaba `maxTokens` a **1**, provocando el síntoma `outputTokens: 1` + `finish=length` → *"Output token limit reached"* en **toda** pregunta, sin importar el `maxTokens` declarado.
+- `maxTokens: 16384` **por entrada de modelo** (no solo `defaultMaxTokens` del proveedor) para que `configuredMaxTokens` se propague al request (`defaultMaxTokens` del adaptador se descarta en el proposal — ver `dsh-llm-pi-ai`).
+- `compat.maxTokensField: max_tokens` + `supportsDeveloperRole: false` (GLM rechaza rol `developer`).
+
+```yaml
+llm-pi-ai:
+  providers:
+    zai:
+      apiKeyEnv: ZAI_API_KEY
+      api: openai-completions
+      baseURL: https://api.z.ai/api/paas/v4
+      defaultContextWindow: 32768
+      defaultMaxTokens: 16384
+      compat:
+        supportsDeveloperRole: false
+        maxTokensField: max_tokens
+      models:
+        - id: glm-4.7-flash
+          maxTokens: 16384
+        - id: glm-4.5-flash
+          maxTokens: 16384
+
+agent-default-model:
+  provider: zai
+  model: glm-4.5-flash
+```
+
+Notas:
+- ✅ Probar el endpoint directamente (debug): `curl` al `chat/completions` con `Authorization: Bearer <KEY>`. Con `max_tokens: 16384` y una historia larga se recibe `finish_reason: "stop"` y `completion_tokens > 1`. Si se recibe `stopReason: "length"` con `outputTokens: 1`, revisar `contextWindow` (sección 7.5.3).
+- ⚠️ `glm-4.5-flash` es un **modelo de razonamiento**: anteja un bloque `reasoning_content` (puede tardar 30-75 s). No es un cuelgue; es el "pensamiento" previo a responder (dsh lo muestra como bloque `thinking`).
+- 💾 Tras editar `settings.yaml`: reiniciar `dsh` (las instancias viejas no siempre relen el archivo de inmediato). Ver `pkill -f "dsh web"` + sección 4.2.
+
+---
+
 ## 8. Uso básico de la Web UI 🖥️💬
 
 1. ⚙️ **Configurar modelo** (sección 6/7).
@@ -294,6 +354,8 @@ llm-pi-ai:
 
 | 🚨 Problema | ✅ Solución |
 |---|---|
+| `Connection error.` / `TRANSPORT` tras `Retried model request (5/5)` con proveedores cloud (zai, huggingface, novita) | El runtime de Node ignora el proxy de npm y el firewall bloquea la salida directa (`ETIMEDOUT`). Lanzar dsh con `HTTPS_PROXY`/`HTTP_PROXY` apuntando al proxy corporativo **más** `NODE_USE_ENV_PROXY=1` (Node 24 no usa el proxy por defecto) y `NO_PROXY=127.0.0.1,localhost,::1`. El lanzador `~/.local/bin/dsh-web.sh` ya lo incluye |
+| `Connection error.` solo con modelos Ollama | El servidor Ollama no está corriendo: `setsid /home/potlitel/.local/opt/ollama/bin/ollama serve >/tmp/ollama.log 2>&1 &` y verificar `ss -tln \| grep 11434` |
 | `JavaScript heap out of memory` al arrancar (exit 134, `core dumped`) | `NODE_OPTIONS="--max-old-space-size=6144"` — procedimiento completo paso a paso en la **sección 5** |
 | Error de red al instalar | Configurar proxy npm (sección 3) |
 | `MISSING_CREDENTIAL` | Guardar la key del proveedor en Models page o definir la variable de entorno referenciada |
@@ -301,6 +363,8 @@ llm-pi-ai:
 | `Fetching available models` da 401 | Revisar la key; introducir modelos manualmente si el endpoint no expone `GET /models` |
 | El gateway rechaza todo aunque key/URL son correctos | `compat.supportsDeveloperRole: false` y/o `compat.maxTokensField: max_tokens` |
 | Solo fallan los modelos razonadores | pi-ai envía system prompt con rol `developer`; poner `compat.supportsDeveloperRole: false` |
+| `Output token limit reached` / `finish=length` con `outputTokens: 1` en **cualquier** pregunta | El `contextWindow` configurado es pequeño: el clamp `clampMaxTokensToContext` (contextWindow − contexto − 4096) reduce `maxTokens` a ~1. Subir `defaultContextWindow` a **32768** (sección 7.5.3). No es el `maxTokens` |
+| HTTP 429 `1305` / `1302` (rate limit z.ai) | Compartido el plan gratuito: esperar los retries automáticos del harness (`llm/retry`, por defecto 5 reintentos con backoff) o esperar un minuto entre requests |
 
 ---
 
@@ -326,4 +390,4 @@ ss -tlnp | grep 3080
 
 ---
 
-*🕒 Última actualización: agosto 2026 · Sesión de instalación en equipo Ubuntu 24.04 (MATE) con proxy corporativo. 🎉*
+*🕒 Última actualización: agosto 2026 · Sesión de instalación/configuración en equipo Ubuntu 24.04 (MATE) con proxy corporativo. Incluye configuración estable de z.ai (GLM) gratuita. 🎉*
